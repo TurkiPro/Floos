@@ -32,7 +32,7 @@ import 'parse_amount.dart';
 /// What a bank message says happened. Only [expense] and [income] are
 /// spending/earning; the rest exist so the importer can refuse to book them.
 enum BankTxnKind {
-  /// A purchase — `شراء`.
+  /// A purchase — `شراء` — or a bill payment — `سداد فاتورة`.
   expense,
 
   /// Money loaded onto a card or wallet — `إضافة اموال`. The user's own money
@@ -126,26 +126,44 @@ const _arBoundary = r'(?![\u0600-\u06FF])';
 
 /// A new message starts at a line opening with a transaction verb. Pasted
 /// batches arrive concatenated with no separator of any kind.
-final _opener =
-    RegExp(r'^(شراء|حوالة|إيداع|سحب|مرتجع|استرجاع|تحويل|إضافة|راتب)');
+///
+/// One template puts the amount ahead of the verb (`10 SAR شراء POS`). Missing
+/// it is worse than failing: the message is absorbed into the one above it.
+final _opener = RegExp(r'^(?:[\d,.]+\s*SAR\s*|SAR\s*[\d,.]+\s*)?'
+    r'(?:شراء|حوالة|إيداع|سحب|مرتجع|استرجاع|تحويل|إضافة|راتب|سداد)');
 
 /// Lines the amount is never read from. `المبلغ` is deliberately absent: on a
-/// transfer that line *is* the amount.
+/// transfer that line *is* the amount. `رسوم` is a transfer's fee.
 // NB: concatenated, not interpolated — these patterns are raw strings, where
 // `$_arBoundary` would stay literal text and the `$` would read as end-of-line.
-final _notAmount =
-    RegExp(r'^(البطاقة|بطاقة|حساب|من|لدى|إلى|في|الرصيد|رصيد)' + _arBoundary);
+final _notAmount = RegExp(
+    r'^(البطاقة|بطاقة|حساب|من|لدى|إلى|في|الرصيد|رصيد|رسوم)' + _arBoundary);
 
 // Both orders occur, sometimes from the same bank: "SAR 30" and "36.05 SAR".
-final _sarThenAmount = RegExp(r'SAR\s*([\d,٠-٩۰-۹]+(?:[.٫][\d٠-٩۰-۹]+)?)');
-final _amountThenSar = RegExp(r'([\d,٠-٩۰-۹]+(?:[.٫][\d٠-٩۰-۹]+)?)\s*SAR');
+// Bill payments spell the currency out: "75 ريال".
+final _sarThenAmount =
+    RegExp(r'(?:SAR|ريال)\s*([\d,٠-٩۰-۹]+(?:[.٫][\d٠-٩۰-۹]+)?)');
+final _amountThenSar =
+    RegExp(r'([\d,٠-٩۰-۹]+(?:[.٫][\d٠-٩۰-۹]+)?)\s*(?:SAR|ريال)');
 
 /// `\s*` not `\s+`, and `:?` — one sender writes `لدىAPPLE` with no space, and
 /// another writes `إلى : **7772` with a space before the colon.
-final _party = RegExp(r'^(?:من|لدى|إلى)' + _arBoundary + r'\s*:?\s*(.+)$');
+///
+/// A bill payment names its biller with `مفوتر`, and its `من البطاقة` line is
+/// the card that paid, not a merchant. A local transfer names the recipient
+/// with `لـ`, which attaches to the name and so takes no letter boundary.
+final _party = RegExp(r'^(?:(?:من(?!\s*(?:ال)?بطاقة)|لدى|إلى|مفوتر)' +
+    _arBoundary +
+    r'|لـ)\s*:?\s*(.+)$');
 
 final _ymd4 = RegExp(r'(\d{4})-(\d{2})-(\d{2})'); // 2026-08-16
-final _ymd2 = RegExp(r'(\d{2})-(\d{2})-(\d{2})'); // 26-09-12, year first
+
+/// 12-13-2026, month first: the sample has days up to 23 in the second field.
+final _mdy4 = RegExp(r'(?<!\d)(\d{2})-(\d{2})-(\d{4})(?!\d)');
+
+/// 26-09-12, year first. The digit guards matter: without them this matched
+/// the front of `12-13-2026` and filed the purchase in 2012.
+final _ymd2 = RegExp(r'(?<!\d)(\d{2})-(\d{2})-(\d{2})(?!\d)');
 final _hm = RegExp(r'(\d{1,2}):(\d{2})');
 
 /// `(?:ال)?` must be a group. Written as `ال?بطاقة` it reads "alef, optional
@@ -153,8 +171,12 @@ final _hm = RegExp(r'(\d{1,2}):(\d{2})');
 /// leaving the card empty on most rows with no error at all.
 final _card = RegExp(r'(?:ال)?بطاقة[^\d]*(\d{4})');
 
-final _balance =
-    RegExp(r'^(?:الرصيد|رصيد)' + _arBoundary + r'\s*:?\s*([\d,]+(?:\.\d+)?)');
+/// `مدى ابل-باي 1504*` — the short template names the card with no `بطاقة`.
+final _madaCard = RegExp(r'مدى[^\d]*(\d{4})\*');
+
+final _balance = RegExp(r'^(?:الرصيد|رصيد)' +
+    _arBoundary +
+    r'(?:\s+المتاح)?\s*:?\s*([\d,]+(?:\.\d+)?)');
 
 /// Strips the `SA /` or `SA/` country prefix the credit-card messages carry.
 final _countryPrefix = RegExp(r'^SA\s*/\s*');
@@ -214,7 +236,7 @@ BankMessage _parseOne(List<String> lines, DateTime now) {
       }
     }
     at ??= _dateTimeIn(line);
-    final cardMatch = _card.firstMatch(line);
+    final cardMatch = _card.firstMatch(line) ?? _madaCard.firstMatch(line);
     if (cardMatch != null) card = cardMatch.group(1);
     final balanceMatch = _balance.firstMatch(line);
     if (balanceMatch != null) {
@@ -265,17 +287,26 @@ double? _amountIn(String line) {
 /// containing `:` is the time, wherever they sit.
 ///
 /// Two-digit years are year-first (`26-09-12` is 12 September 2026), confirmed
-/// by the same day appearing as `2026-09-12` from another sender.
+/// by the same day appearing as `2026-09-12` from another sender. Four-digit
+/// years at the end are month-first (`12-13-2026` is 13 December), unless the
+/// first field can only be a day.
 DateTime? _dateTimeIn(String line) {
   final four = _ymd4.firstMatch(line);
-  final two = four == null ? _ymd2.firstMatch(line) : null;
-  final date = four ?? two;
+  final mdy = four == null ? _mdy4.firstMatch(line) : null;
+  final date = four ?? mdy ?? _ymd2.firstMatch(line);
   if (date == null) return null;
-  final year = four != null
-      ? int.parse(date.group(1)!)
-      : 2000 + int.parse(date.group(1)!);
-  final month = int.parse(date.group(2)!);
-  final day = int.parse(date.group(3)!);
+  final fields = [for (var i = 1; i <= 3; i++) int.parse(date.group(i)!)];
+  final int year, month, day;
+  if (mdy != null) {
+    final dayFirst = fields[0] > 12;
+    year = fields[2];
+    month = dayFirst ? fields[1] : fields[0];
+    day = dayFirst ? fields[0] : fields[1];
+  } else {
+    year = four != null ? fields[0] : 2000 + fields[0];
+    month = fields[1];
+    day = fields[2];
+  }
   if (month < 1 || month > 12 || day < 1 || day > 31) return null;
   final time = _hm.firstMatch(line);
   final hour = time == null ? 0 : int.parse(time.group(1)!);
@@ -306,7 +337,9 @@ BankTxnKind _classify(String head) {
   if (head.contains('راتب') || head.contains('إيداع')) {
     return BankTxnKind.income;
   }
-  if (head.contains('شراء')) return BankTxnKind.expense;
+  if (head.contains('شراء') || head.contains('سداد فاتورة')) {
+    return BankTxnKind.expense;
+  }
   return BankTxnKind.unknown;
 }
 

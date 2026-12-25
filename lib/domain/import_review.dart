@@ -90,9 +90,12 @@ class ReviewedDraft {
   });
 
   /// Only fresh rows are checked by default. Everything else is shown, dimmed,
-  /// with its reason.
+  /// with its reason. A row whose date looks misread is never pre-checked: a
+  /// transaction filed years away is an error nobody would notice.
   bool get suggestedForImport =>
-      status == DraftStatus.fresh && message.isUsable;
+      status == DraftStatus.fresh &&
+      message.isUsable &&
+      !message.issues.contains(BankSmsIssue.dateOutOfWindow);
 }
 
 /// How close a draft has to be to a recurring charge to count as the same one.
@@ -121,7 +124,7 @@ List<ReviewedDraft> reviewDrafts({
       return at.compareTo(bt);
     });
 
-  final seenInPaste = <String>{};
+  final seenInPaste = <String, List<BankMessage>>{};
   final out = <ReviewedDraft>[];
 
   for (final message in sorted) {
@@ -161,7 +164,8 @@ List<ReviewedDraft> reviewDrafts({
     final DraftStatus status;
     if (ledgerFingerprints.contains(fingerprint)) {
       status = DraftStatus.duplicateOfLedger;
-    } else if (seenInPaste.contains(fingerprint)) {
+    } else if ((seenInPaste[fingerprint] ?? const [])
+        .any((earlier) => !_provablyDistinct(earlier, message))) {
       status = DraftStatus.duplicateInPaste;
     } else if (!refund &&
         _collidesWithRecurrence(amount, at, recurringCharges)) {
@@ -169,13 +173,24 @@ List<ReviewedDraft> reviewDrafts({
     } else {
       status = DraftStatus.fresh;
     }
-    seenInPaste.add(fingerprint);
+    (seenInPaste[fingerprint] ??= []).add(message);
 
     out.add(ReviewedDraft(message: message, status: status, rule: rule));
   }
 
   return out;
 }
+
+/// Two messages for the same card that leave different balances are two real
+/// charges, even with the same amount, party and minute — several traffic
+/// fines paid in one sitting look exactly like that. The card must match
+/// because `رصيد` means different things on different cards.
+bool _provablyDistinct(BankMessage a, BankMessage b) =>
+    a.card != null &&
+    a.card == b.card &&
+    a.balance != null &&
+    b.balance != null &&
+    (a.balance! - b.balance!).abs() >= 0.005;
 
 /// How far back a refund is matched to the purchase it refunds.
 const _refundWindow = Duration(days: 90);

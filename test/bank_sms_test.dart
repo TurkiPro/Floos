@@ -234,6 +234,62 @@ void main() {
     });
   });
 
+  group('sample_03: December 2026 layouts', () {
+    late List<BankMessage> sample3;
+    setUp(() {
+      sample3 = parseBankSms(
+        File('test/fixtures/bank_sms/sample_03.txt').readAsStringSync(),
+        now: DateTime(2026, 12, 25),
+      );
+    });
+
+    test('every message is split out and parses cleanly', () {
+      expect(sample3, hasLength(11));
+      for (final m in sample3) {
+        expect(m.isUsable, isTrue, reason: m.raw);
+        expect(m.issues, isEmpty, reason: m.raw);
+      }
+      expect(sample3.map((m) => m.amount).toList(),
+          [75, 36.58, 14, 10, 500, 13.95, 1105.28, 58, 115, 75, 75]);
+    });
+
+    test('MM-DD-YYYY is not read as a 2012 date', () {
+      expect(sample3[1].at, DateTime(2026, 12, 11, 22, 37));
+      expect(sample3[2].at, DateTime(2026, 12, 13, 17, 21));
+      expect(sample3[3].at, DateTime(2026, 12, 14, 8, 42));
+    });
+
+    test('a first field above 12 can only be a day', () {
+      final m = parseBankSms('شراء SAR 5\nمن TEST\nفي 10:00 23-12-2026',
+              now: DateTime(2026, 12, 25))
+          .single;
+      expect(m.at, DateTime(2026, 12, 23, 10));
+    });
+
+    test('a bill payment is an expense to its biller, not to the card', () {
+      final bill = sample3.first;
+      expect(bill.kind, BankTxnKind.expense);
+      expect(bill.party, 'المخالفات المرورية');
+      expect(bill.card, '4838');
+      expect(bill.balance, 5000.50);
+      expect(bill.at, DateTime(2026, 12, 11, 12, 44));
+    });
+
+    test('a local transfer names its recipient and ignores the fee', () {
+      final transfer = sample3[4];
+      expect(transfer.kind, BankTxnKind.transferOut);
+      expect(transfer.amount, 500);
+      expect(transfer.party, 'محمد عبدالله بن أحمد التجريبي');
+    });
+
+    test('the short mada template keeps its party and card', () {
+      expect(sample3[3].party, 'zuid altae');
+      expect(sample3[3].card, '1504');
+      expect(sample3[5].party, 'SMARTSHELF');
+      expect(sample3[5].card, '1504');
+    });
+  });
+
   group('txnFingerprint', () {
     test('ignores time of day, case and spacing', () {
       expect(

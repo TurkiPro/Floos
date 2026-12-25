@@ -354,6 +354,17 @@ class _ImportReviewScreenState extends State<ImportReviewScreen> {
                         ),
                       ),
                     ),
+                  if (message.issues.contains(BankSmsIssue.dateOutOfWindow))
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: Text(
+                        'تحقّق من التاريخ',
+                        style: TextStyle(
+                          fontSize: AppTextSizes.label,
+                          color: scheme.error,
+                        ),
+                      ),
+                    ),
                   if (!message.isUsable)
                     Padding(
                       padding: const EdgeInsets.only(top: 2),
@@ -473,7 +484,7 @@ class _ImportReviewScreenState extends State<ImportReviewScreen> {
       row.categoryId = result.categoryId;
       row.goalId = result.goalId;
       row.displayName = result.displayName;
-      if (row.isResolved && row.reviewed.status == DraftStatus.fresh) {
+      if (row.isResolved && row.reviewed.suggestedForImport) {
         row.checked = true;
       }
     });

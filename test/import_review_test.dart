@@ -110,6 +110,33 @@ void main() {
     });
   });
 
+  group('identical bills paid in one sitting', () {
+    late List<BankMessage> fines;
+    setUp(() {
+      fines = parseBankSms(
+        File('test/fixtures/bank_sms/sample_03.txt').readAsStringSync(),
+        now: DateTime(2026, 12, 25),
+      ).where((m) => m.at!.day == 20).toList();
+    });
+
+    test('different balances on one card are different charges', () {
+      expect(fines, hasLength(2));
+      expect(review(fines).every((r) => r.status == DraftStatus.fresh), isTrue);
+    });
+
+    test('the same message pasted twice is still a duplicate', () {
+      final reviewed = review([...fines, ...fines]);
+      expect(reviewed.where((r) => r.status == DraftStatus.duplicateInPaste),
+          hasLength(2));
+    });
+  });
+
+  test('a row with an implausible date is not pre-checked', () {
+    final stale =
+        parseBankSms('شراء SAR 30\nمن TEST\nفي 18:57 11-09-12', now: now);
+    expect(review(stale).single.suggestedForImport, isFalse);
+  });
+
   group('recurrence collision', () {
     test('a charge the engine already booked is flagged', () {
       // The APPLE subscription: 89.99 on 12 Sep. If a recurrence rule also
